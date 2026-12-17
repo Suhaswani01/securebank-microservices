@@ -1,0 +1,176 @@
+# SecureBank - Digital Banking Platform
+
+A Spring Boot microservices project that models the core of a retail bank: user accounts, deposits, withdrawals, transfers, payees, loans with EMI schedules, KYC and event-driven notifications. Every service has its own database, validates JWTs on its own, and runs from a single Docker Compose file.
+
+## Tech stack
+
+- Java 21, Spring Boot 3.3.4, Spring Cloud 2023.0.3 (Eureka, OpenFeign)
+- Spring Security with JWT (jjwt 0.12.5, HS384), BCrypt password hashing
+- PostgreSQL 16 (one database per service)
+- Apache Kafka 3.8.0 (event-driven notifications)
+- springdoc-openapi 2.6.0 (Swagger UI)
+- Maven multi-module, Lombok, Docker and Docker Compose
+
+## Architecture
+
+| Service | Port | Database | Role |
+|---|---|---|---|
+| service-registry | 8761 | - | Eureka service discovery |
+| auth-service | 8081 | banking_auth_db | Register, login, issues JWT |
+| account-service | 8082 | banking_account_db | Accounts, balance, internal debit/credit |
+| transaction-service | 8083 | banking_transaction_db | Deposit, withdraw, transfer, history, Kafka producer |
+| beneficiary-service | 8084 | banking_beneficiary_db | Saved payees |
+| loan-service | 8085 | banking_loan_db | Loans, EMI schedule, repayment |
+| kyc-service | 8086 | banking_kyc_db | KYC submission and review |
+| notification-service | 8087 | banking_notification_db | Stores notifications, Kafka consumer |
+
+Key design points:
+
+- **No shared code between services.** Each service is built and deployed on its own from one multi-stage Dockerfile.
+- **Stateless JWT auth.** auth-service issues the token. Every other service validates it locally with the same secret. Claims: `sub` (email), `userId`, `role`, `iat`, `exp` (24 hours).
+- **Service-to-service calls.** transaction-service calls account-service through OpenFeign on `/api/accounts/internal/**`. These endpoints require an `X-Internal-Key` header and are hidden from Swagger.
+- **Events.** After a transfer, transaction-service publishes to the Kafka topic `transaction-events`. notification-service consumes it (consumer group `notification-group`) and stores a notification for the sender and the receiver.
+
+```
+Client --JWT--> any service
+transaction-service --Feign + X-Internal-Key--> account-service
+transaction-service --Kafka: transaction-events--> notification-service
+```
+
+## Security features
+
+- JWT authentication on all endpoints except register and login
+- Role-based access (`ROLE_CUSTOMER`, `ROLE_EMPLOYEE`, `ROLE_ADMIN`) with `@PreAuthorize` on staff endpoints
+- Ownership checks: a user who asks for another user's account, transactions, loan or EMI schedule gets `404`, so the existence of the resource is not revealed
+- Internal endpoints protected by an API key
+- BigDecimal for all money values
+- All secrets come from environment variables, nothing is hardcoded
+
+## Getting started
+
+### Prerequisites
+
+- Docker Desktop
+- Git
+
+You do not need Java or Maven on your machine, the build runs inside Docker.
+
+### 1. Clone and configure
+
+```
+git clone <your-repo-url>
+cd <repo-folder>
+copy .env.example .env
+```
+
+Open `.env` and fill in the three values:
+
+| Key | What to put |
+|---|---|
+| `DB_PASSWORD` | Any password for PostgreSQL |
+| `JWT_SECRET` | A long random string (at least 48 random bytes, base64) |
+| `INTERNAL_API_KEY` | A random key (24 bytes or more) |
+
+You can generate a random value with PowerShell:
+
+```
+powershell -c "$b=New-Object byte[] 48; (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($b); [Convert]::ToBase64String($b)"
+```
+
+`.env` is git-ignored. Never commit it.
+
+### 2. Start everything
+
+```
+docker compose up -d --scale ui=0
+```
+
+The first build takes a few minutes. Check that all containers are up:
+
+```
+docker compose ps -a
+docker compose logs --tail 20 account-service
+```
+
+The demo UI container is disabled on purpose, which is why the command uses `--scale ui=0`.
+
+Do not run `docker compose down -v`, it deletes the database volumes.
+
+### 3. Open Swagger
+
+| Service | URL |
+|---|---|
+| auth | http://localhost:8081/swagger-ui.html |
+| account | http://localhost:8082/swagger-ui.html |
+| transaction | http://localhost:8083/swagger-ui.html |
+| beneficiary | http://localhost:8084/swagger-ui.html |
+| loan | http://localhost:8085/swagger-ui.html |
+| kyc | http://localhost:8086/swagger-ui.html |
+| notification | http://localhost:8087/swagger-ui.html |
+
+Eureka dashboard: http://localhost:8761
+
+To call protected endpoints, log in on the auth Swagger, copy the token, click **Authorize** on the other service and paste the raw token (without the word `Bearer`).
+
+## API overview
+
+All endpoints need a Bearer token unless noted.
+
+| Service | Endpoints |
+|---|---|
+| auth (no token) | `POST /api/auth/register`, `POST /api/auth/login` |
+| account | `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/{id}`, `GET /api/accounts/{id}/balance`, `PUT /api/accounts/{id}/status` (EMPLOYEE/ADMIN) |
+| transaction | `POST /api/transactions/deposit`, `/withdraw`, `/transfer`, `GET /api/transactions/{accountId}/history` |
+| beneficiary | `POST /api/beneficiaries`, `GET /api/beneficiaries`, `DELETE /api/beneficiaries/{id}` |
+| loan | `POST /api/loans/apply`, `GET /api/loans`, `GET /api/loans/{id}`, `PUT /api/loans/{id}/approve` and `/reject` (EMPLOYEE/ADMIN), `GET /api/loans/{id}/emi-schedule`, `POST /api/loans/{id}/pay-emi` |
+| kyc | `POST /api/kyc/submit`, `GET /api/kyc/me`, `PUT /api/kyc/{id}/review` (EMPLOYEE/ADMIN) |
+| notification | `GET /api/notifications/me` |
+
+## Try it: end-to-end flow
+
+Use the example values that Swagger shows for each request body.
+
+1. Register two users on auth Swagger (`POST /api/auth/register`) and log in with both (`POST /api/auth/login`). Keep both tokens.
+2. With user 1's token, create an account (`POST /api/accounts`) on account Swagger. Do the same for user 2.
+3. With user 1's token, deposit into user 1's account (`POST /api/transactions/deposit`). Expect `201`.
+4. With user 1's token, transfer to user 2's account (`POST /api/transactions/transfer`).
+5. With user 2's token, call `GET /api/notifications/me`. A `MONEY_RECEIVED` notification appears. User 1 sees `MONEY_TRANSFERRED`.
+6. Ownership check: with user 2's token, try to deposit into user 1's account. Expect `404`.
+7. With user 1's token, submit KYC (`POST /api/kyc/submit`) and read it back (`GET /api/kyc/me`). Status is `PENDING`.
+8. Role check: call `PUT /api/kyc/{id}/review` with a customer token. Expect `403`.
+
+## Known limitations
+
+- **No rollback on transfer failure.** A transfer is a debit followed by a credit through Feign. If the credit fails after a successful debit there is no saga or outbox to undo it.
+- **Staff roles cannot be created yet.** Registration only creates `ROLE_CUSTOMER`. KYC review, loan approve/reject and account status change have been verified for the `403` case only. An admin seed is planned.
+- **Loan repayment is not linked to accounts.** `pay-emi` marks an EMI as paid but does not debit any account.
+- **KYC response is not masked.** The full Aadhaar number is returned.
+- **Kafka events cover transfers only.** Deposits and withdrawals publish no event. There is no outbox and the consumer is not idempotent.
+- **Notifications** are generated from transfers only. Account, loan and KYC events do not trigger notifications yet.
+- **No idempotency keys** on transaction endpoints.
+- **Testing is manual** (Swagger and Postman). There are no automated tests and no CI/CD pipeline yet.
+- The Config Server and API Gateway modules exist in the repository but are not wired in. Services use their own configuration and are called directly on their ports.
+
+## Roadmap
+
+- Admin seed in auth-service and real staff-flow tests
+- Aadhaar masking in KYC responses
+- EMI payment debiting an account through account-service
+- Unit tests for the transaction ownership checks
+- Audit logs, CI/CD
+
+## Project layout
+
+```
+service-registry/
+auth-service/
+account-service/
+transaction-service/
+beneficiary-service/
+loan-service/
+kyc-service/
+notification-service/
+docker-compose.yml
+Dockerfile
+.env.example
+```
