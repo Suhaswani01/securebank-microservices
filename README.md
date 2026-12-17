@@ -94,6 +94,10 @@ docker compose logs --tail 20 account-service
 
 The demo UI container is disabled on purpose, which is why the command uses `--scale ui=0`.
 
+The databases are created automatically on the first start by `docker/init-db.sql`. This script runs only when the PostgreSQL volume is created for the first time.
+
+Ports exposed on your machine besides the services: PostgreSQL on `5433` (user `postgres`, password from `DB_PASSWORD`) and Kafka on `9092`.
+
 Do not run `docker compose down -v`, it deletes the database volumes.
 
 ### 3. Open Swagger
@@ -170,6 +174,7 @@ beneficiary-service/
 loan-service/
 kyc-service/
 notification-service/
+docker/init-db.sql
 docker-compose.yml
 Dockerfile
 .env.example
