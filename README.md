@@ -42,6 +42,7 @@ transaction-service --Kafka: transaction-events--> notification-service
 - JWT authentication on all endpoints except register and login
 - Role-based access (`ROLE_CUSTOMER`, `ROLE_EMPLOYEE`, `ROLE_ADMIN`) with `@PreAuthorize` on staff endpoints
 - Ownership checks: a user who asks for another user's account, transactions, loan or EMI schedule gets `404`, so the existence of the resource is not revealed
+- Customers self-register and always get `ROLE_CUSTOMER`. The first admin is seeded from `ADMIN_EMAIL` and `ADMIN_PASSWORD`, and only an admin can create employee or admin accounts (`POST /api/auth/admin/users`)
 - Internal endpoints protected by an API key
 - BigDecimal for all money values
 - All secrets come from environment variables, nothing is hardcoded
@@ -70,6 +71,8 @@ Open `.env` and fill in the three values:
 | `DB_PASSWORD` | Any password for PostgreSQL |
 | `JWT_SECRET` | A long random string (at least 48 random bytes, base64) |
 | `INTERNAL_API_KEY` | A random key (24 bytes or more) |
+| `ADMIN_EMAIL` | Email of the first admin user, created on the first start |
+| `ADMIN_PASSWORD` | Password of the first admin user |
 
 You can generate a random value with PowerShell:
 
@@ -123,11 +126,12 @@ All endpoints need a Bearer token unless noted.
 | Service | Endpoints |
 |---|---|
 | auth (no token) | `POST /api/auth/register`, `POST /api/auth/login` |
+| auth (ADMIN) | `POST /api/auth/admin/users` (creates an EMPLOYEE or ADMIN user) |
 | account | `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/{id}`, `GET /api/accounts/{id}/balance`, `PUT /api/accounts/{id}/status` (EMPLOYEE/ADMIN) |
 | transaction | `POST /api/transactions/deposit`, `/withdraw`, `/transfer`, `GET /api/transactions/{accountId}/history` |
 | beneficiary | `POST /api/beneficiaries`, `GET /api/beneficiaries`, `DELETE /api/beneficiaries/{id}` |
 | loan | `POST /api/loans/apply`, `GET /api/loans`, `GET /api/loans/{id}`, `PUT /api/loans/{id}/approve` and `/reject` (EMPLOYEE/ADMIN), `GET /api/loans/{id}/emi-schedule`, `POST /api/loans/{id}/pay-emi` |
-| kyc | `POST /api/kyc/submit`, `GET /api/kyc/me`, `PUT /api/kyc/{id}/review` (EMPLOYEE/ADMIN) |
+| kyc | `POST /api/kyc/submit`, `GET /api/kyc/me`, `PUT /api/kyc/{id}/review` (EMPLOYEE/ADMIN, status `VERIFIED` or `REJECTED`) |
 | notification | `GET /api/notifications/me` |
 
 ## Try it: end-to-end flow
@@ -142,26 +146,34 @@ Use the example values that Swagger shows for each request body.
 6. Ownership check: with user 2's token, try to deposit into user 1's account. Expect `404`.
 7. With user 1's token, submit KYC (`POST /api/kyc/submit`) and read it back (`GET /api/kyc/me`). Status is `PENDING`.
 8. Role check: call `PUT /api/kyc/{id}/review` with a customer token. Expect `403`.
+9. Log in as the seeded admin and create an employee with `POST /api/auth/admin/users` (`"role": "EMPLOYEE"`). Log in as the employee and review the KYC with status `VERIFIED`. Expect `200`.
+
+## Running the tests
+
+The transaction-service has 11 unit tests (JUnit 5 and Mockito) that cover ownership checks, inactive accounts, insufficient balance and the transfer flow:
+
+```
+cd transaction-service
+mvn test -Dtest=TransactionServiceTest
+```
 
 ## Known limitations
 
 - **No rollback on transfer failure.** A transfer is a debit followed by a credit through Feign. If the credit fails after a successful debit there is no saga or outbox to undo it.
-- **Staff roles cannot be created yet.** Registration only creates `ROLE_CUSTOMER`. KYC review, loan approve/reject and account status change have been verified for the `403` case only. An admin seed is planned.
 - **Loan repayment is not linked to accounts.** `pay-emi` marks an EMI as paid but does not debit any account.
 - **KYC response is not masked.** The full Aadhaar number is returned.
 - **Kafka events cover transfers only.** Deposits and withdrawals publish no event. There is no outbox and the consumer is not idempotent.
 - **Notifications** are generated from transfers only. Account, loan and KYC events do not trigger notifications yet.
 - **No idempotency keys** on transaction endpoints.
-- **Testing is manual** (Swagger and Postman). There are no automated tests and no CI/CD pipeline yet.
+- **Limited test coverage.** The 11 unit tests cover transaction-service only. The other services are tested manually through Swagger. There is no CI/CD pipeline yet.
 - The Config Server and API Gateway modules exist in the repository but are not wired in. Services use their own configuration and are called directly on their ports.
 
 ## Roadmap
 
-- Admin seed in auth-service and real staff-flow tests
 - Aadhaar masking in KYC responses
 - EMI payment debiting an account through account-service
-- Unit tests for the transaction ownership checks
-- Audit logs, CI/CD
+- Unit tests for the other services
+- Audit logs, CI/CD pipeline
 
 ## Project layout
 
