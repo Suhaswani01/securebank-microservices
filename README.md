@@ -64,7 +64,7 @@ cd <repo-folder>
 copy .env.example .env
 ```
 
-Open `.env` and fill in the three values:
+Open `.env` and fill in the five values:
 
 | Key | What to put |
 |---|---|
@@ -150,7 +150,7 @@ Use the example values that Swagger shows for each request body.
 
 ## Running the tests
 
-The transaction-service has 11 unit tests (JUnit 5 and Mockito) that cover ownership checks, inactive accounts, insufficient balance and the transfer flow:
+The transaction-service has 11 unit tests (JUnit 5 and Mockito) that cover ownership checks, inactive accounts, insufficient balance and the transfer flow. Running them needs Java 21 and Maven on your machine:
 
 ```
 cd transaction-service
@@ -166,7 +166,7 @@ mvn test -Dtest=TransactionServiceTest
 - **Notifications** are generated from transfers only. Account, loan and KYC events do not trigger notifications yet.
 - **No idempotency keys** on transaction endpoints.
 - **Limited test coverage.** The 11 unit tests cover transaction-service only. The other services are tested manually through Swagger. There is no CI/CD pipeline yet.
-- The Config Server and API Gateway modules exist in the repository but are not wired in. Services use their own configuration and are called directly on their ports.
+- **No API gateway.** Clients call each service directly on its own port.
 
 ## Roadmap
 
