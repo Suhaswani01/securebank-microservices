@@ -1,5 +1,6 @@
 package com.bankingapp.controller;
 
+import com.bankingapp.dto.CreateStaffRequest;
 import com.bankingapp.dto.LoginRequest;
 import com.bankingapp.dto.LoginResponse;
 import com.bankingapp.dto.RegisterRequest;
@@ -9,6 +10,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -28,5 +30,12 @@ public class AuthController {
     public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         LoginResponse response = authService.login(request);
         return ResponseEntity.ok(response);
+    }
+
+    @PostMapping("/admin/users")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<RegisterResponse> createStaff(@Valid @RequestBody CreateStaffRequest request) {
+        RegisterResponse response = authService.createStaff(request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 }
