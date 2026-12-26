@@ -8,8 +8,10 @@ import com.bankingapp.kycservice.exception.KycNotFoundException;
 import com.bankingapp.kycservice.repositories.KycRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -30,6 +32,7 @@ public class KycService {
             record.setDocumentNumber(request.getDocumentNumber());
             record.setStatus(KycStatus.PENDING);
             record.setRemarks(null);
+            record.setSubmittedOn(LocalDateTime.now());
             record.setReviewedOn(null);
         } else {
             record = KycRecord.builder()
@@ -40,22 +43,35 @@ public class KycService {
                     .build();
         }
 
-        return toResponse(kycRepository.save(record));
+        return toCustomerResponse(kycRepository.save(record));
     }
 
     public KycResponse getMyKyc(Long userId) {
         KycRecord record = kycRepository.findByUserId(userId)
                 .orElseThrow(() -> new KycNotFoundException("No KYC record found"));
-        return toResponse(record);
+        return toCustomerResponse(record);
     }
 
+    public List<KycResponse> pending() {
+        return kycRepository.findByStatus(KycStatus.PENDING).stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    public KycStatusResponse statusForUser(Long userId) {
+        KycRecord record = kycRepository.findByUserId(userId)
+                .orElseThrow(() -> new KycNotFoundException("No KYC record found"));
+        return new KycStatusResponse(record.getStatus().name());
+    }
+
+    @Transactional
     public KycResponse reviewKyc(Long kycId, ReviewKycRequest request) {
 
         if (request.getStatus() == KycStatus.PENDING) {
             throw new InvalidKycStateException("Review must set status to VERIFIED or REJECTED");
         }
 
-        KycRecord record = kycRepository.findById(kycId)
+        KycRecord record = kycRepository.findByIdForUpdate(kycId)
                 .orElseThrow(() -> new KycNotFoundException("KYC record not found"));
 
         if (record.getStatus() != KycStatus.PENDING) {
@@ -67,6 +83,19 @@ public class KycService {
         record.setReviewedOn(LocalDateTime.now());
 
         return toResponse(kycRepository.save(record));
+    }
+
+    private KycResponse toCustomerResponse(KycRecord record) {
+        KycResponse response = toResponse(record);
+        response.setDocumentNumber(mask(record.getDocumentNumber()));
+        return response;
+    }
+
+    private String mask(String documentNumber) {
+        if (documentNumber == null || documentNumber.length() <= 4) {
+            return "****";
+        }
+        return "*".repeat(documentNumber.length() - 4) + documentNumber.substring(documentNumber.length() - 4);
     }
 
     private KycResponse toResponse(KycRecord record) {

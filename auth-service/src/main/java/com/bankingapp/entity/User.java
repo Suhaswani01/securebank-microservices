@@ -40,6 +40,9 @@ private String password;
 @Column(nullable = false)
 private String fullName;
 
+@Column(length = 15)
+private String mobileNumber;
+
 @ManyToMany(fetch = FetchType.EAGER)
 @JoinTable(
 		name="user_roles",

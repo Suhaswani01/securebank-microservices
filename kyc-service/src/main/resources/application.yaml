@@ -24,3 +24,9 @@ eureka:
 jwt:
   secret: ${JWT_SECRET}
   expiration: 86400000
+
+internal:
+  api-key: ${INTERNAL_API_KEY}
+
+springdoc:
+  paths-to-exclude: /api/kyc/internal/**

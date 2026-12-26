@@ -6,7 +6,10 @@ import lombok.*;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "beneficiaries")
+@Table(
+        name = "beneficiaries",
+        uniqueConstraints = @UniqueConstraint(columnNames = {"userId", "beneficiaryAccountNumber"})
+)
 @Getter
 @Setter
 @NoArgsConstructor

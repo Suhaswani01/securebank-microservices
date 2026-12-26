@@ -13,6 +13,13 @@ spring:
       ddl-auto: update
     show-sql: true
     open-in-view: false
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            connect-timeout: 2000
+            read-timeout: 3000
 
 eureka:
   client:
@@ -24,3 +31,6 @@ eureka:
 jwt:
   secret: ${JWT_SECRET}
   expiration: 86400000
+
+internal:
+  api-key: ${INTERNAL_API_KEY}

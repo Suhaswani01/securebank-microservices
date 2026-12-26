@@ -1,5 +1,7 @@
 package com.bankingapp.client;
 
+import java.math.BigDecimal;
+
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -11,10 +13,16 @@ import org.springframework.web.bind.annotation.RequestBody;
 public interface AccountClient {
 
     @PostMapping("/api/accounts/internal/{id}/debit")
-    ResponseEntity<Void> debit(@PathVariable Long id, @RequestBody BalanceUpdateRequest request);
+    ResponseEntity<BigDecimal> debit(@PathVariable Long id, @RequestBody BalanceUpdateRequest request);
 
     @PostMapping("/api/accounts/internal/{id}/credit")
-    ResponseEntity<Void> credit(@PathVariable Long id, @RequestBody BalanceUpdateRequest request);
+    ResponseEntity<BigDecimal> credit(@PathVariable Long id, @RequestBody BalanceUpdateRequest request);
+
+    @PostMapping("/api/accounts/internal/{id}/compensate")
+    ResponseEntity<BigDecimal> compensate(@PathVariable Long id, @RequestBody CompensateRequest request);
+
+    @GetMapping("/api/accounts/internal/idempotency/{key}")
+    ResponseEntity<BigDecimal> postedBalance(@PathVariable String key);
 
     @GetMapping("/api/accounts/internal/{id}")
     AccountInfo getAccount(@PathVariable Long id);

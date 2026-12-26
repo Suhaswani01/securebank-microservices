@@ -9,6 +9,7 @@ import java.time.LocalDateTime;
 @Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
 public class LoanResponse {
     private Long id;
+    private Long userId;
     private String loanType;
     private BigDecimal principalAmount;
     private BigDecimal interestRate;

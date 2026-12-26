@@ -15,4 +15,5 @@ import java.math.BigDecimal;
 @Builder
 public class BalanceUpdateRequest {
     private BigDecimal amount;
+    private String idempotencyKey;
 }

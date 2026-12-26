@@ -43,8 +43,11 @@ transaction-service --Kafka: transaction-events--> notification-service
 - Role-based access (`ROLE_CUSTOMER`, `ROLE_EMPLOYEE`, `ROLE_ADMIN`) with `@PreAuthorize` on staff endpoints
 - Ownership checks: a user who asks for another user's account, transactions, loan or EMI schedule gets `404`, so the existence of the resource is not revealed
 - Customers self-register and always get `ROLE_CUSTOMER`. The first admin is seeded from `ADMIN_EMAIL` and `ADMIN_PASSWORD`, and only an admin can create employee or admin accounts (`POST /api/auth/admin/users`)
-- Internal endpoints protected by an API key
-- BigDecimal for all money values
+- Internal endpoints protected by an API key (blank keys are rejected; internal endpoints are excluded from Swagger)
+- Pessimistic locking on account balance updates, loan approval/rejection/EMI payment, and KYC review; unique constraint on `(userId, beneficiaryAccountNumber)`
+- Idempotent ledger updates and validated refunds: replays must match account, operation type, and amount, and `compensate` verifies the original debit before refunding (including for non-active accounts)
+- BigDecimal for all money values (validated to at most 2 decimal places)
+- Email normalization on registration/login/admin seed and 10-digit mobile number validation on customer registration
 - All secrets come from environment variables, nothing is hardcoded
 
 ## Getting started
@@ -61,10 +64,9 @@ You do not need Java or Maven on your machine, the build runs inside Docker.
 ```
 git clone <your-repo-url>
 cd <repo-folder>
-copy .env.example .env
 ```
 
-Open `.env` and fill in the five values:
+Create a `.env` file in the project root and fill in the five values:
 
 | Key | What to put |
 |---|---|
@@ -128,10 +130,10 @@ All endpoints need a Bearer token unless noted.
 | auth (no token) | `POST /api/auth/register`, `POST /api/auth/login` |
 | auth (ADMIN) | `POST /api/auth/admin/users` (creates an EMPLOYEE or ADMIN user) |
 | account | `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/{id}`, `GET /api/accounts/{id}/balance`, `PUT /api/accounts/{id}/status` (EMPLOYEE/ADMIN) |
-| transaction | `POST /api/transactions/deposit`, `/withdraw`, `/transfer`, `GET /api/transactions/{accountId}/history` |
+| transaction | `POST /api/transactions/deposit`, `/withdraw`, `/transfer` (optional `Idempotency-Key` header; must not end in `-DR`, `-CR`, or `-RF`), `GET /api/transactions/{accountId}/history` |
 | beneficiary | `POST /api/beneficiaries`, `GET /api/beneficiaries`, `DELETE /api/beneficiaries/{id}` |
-| loan | `POST /api/loans/apply`, `GET /api/loans`, `GET /api/loans/{id}`, `PUT /api/loans/{id}/approve` and `/reject` (EMPLOYEE/ADMIN), `GET /api/loans/{id}/emi-schedule`, `POST /api/loans/{id}/pay-emi` |
-| kyc | `POST /api/kyc/submit`, `GET /api/kyc/me`, `PUT /api/kyc/{id}/review` (EMPLOYEE/ADMIN, status `VERIFIED` or `REJECTED`) |
+| loan | `POST /api/loans/apply` (KYC must be `VERIFIED`; rate is set by loan type `HOME`, `PERSONAL`, `EDUCATION`, `VEHICLE`; tenure 1-360), `GET /api/loans`, `GET /api/loans/pending` (EMPLOYEE/ADMIN), `GET /api/loans/{id}`, `PUT /api/loans/{id}/approve` and `/reject` (EMPLOYEE/ADMIN), `GET /api/loans/{id}/emi-schedule`, `POST /api/loans/{id}/pay-emi` with `{ "accountId": 1 }` |
+| kyc | `POST /api/kyc/submit`, `GET /api/kyc/me` (document number masked), `GET /api/kyc/pending` (EMPLOYEE/ADMIN), `PUT /api/kyc/{id}/review` (EMPLOYEE/ADMIN, status `VERIFIED` or `REJECTED`) |
 | notification | `GET /api/notifications/me` |
 
 ## Try it: end-to-end flow
@@ -150,29 +152,30 @@ Use the example values that Swagger shows for each request body.
 
 ## Running the tests
 
-The transaction-service has 11 unit tests (JUnit 5 and Mockito) that cover ownership checks, inactive accounts, insufficient balance and the transfer flow. Running them needs Java 21 and Maven on your machine:
+Unit tests (JUnit 5 and Mockito, 31 tests across 6 services) cover registration normalization, ledger idempotency and refund validation, transfer/ownership/inactive/insufficient-balance flows, zero-rate EMI and loan locking, KYC resubmission/review locking, and Kafka/internal-key guards. Running them needs Java 21 and Maven on your machine:
 
 ```
-cd transaction-service
-mvn test -Dtest=TransactionServiceTest
+mvn -f auth-service/pom.xml test -Dtest=AuthServiceTest
+mvn -f account-service/pom.xml test -Dtest=AccountServiceTest
+mvn -f transaction-service/pom.xml test -Dtest=TransactionServiceTest
+mvn -f loan-service/pom.xml test -Dtest=LoanServiceTest
+mvn -f kyc-service/pom.xml test -Dtest=KycServiceTest
+mvn -f notification-service/pom.xml test -Dtest=NotificationConsumerAndSecurityTest
 ```
 
 ## Known limitations
 
-- **No rollback on transfer failure.** A transfer is a debit followed by a credit through Feign. If the credit fails after a successful debit there is no saga or outbox to undo it.
-- **Loan repayment is not linked to accounts.** `pay-emi` marks an EMI as paid but does not debit any account.
-- **KYC response is not masked.** The full Aadhaar number is returned.
-- **Kafka events cover transfers only.** Deposits and withdrawals publish no event. There is no outbox and the consumer is not idempotent.
+- **Kafka events cover transfers only.** Deposits and withdrawals publish no event. There is no outbox, and a retried Kafka message can store a second notification.
 - **Notifications** are generated from transfers only. Account, loan and KYC events do not trigger notifications yet.
-- **No idempotency keys** on transaction endpoints.
-- **Limited test coverage.** The 11 unit tests cover transaction-service only. The other services are tested manually through Swagger. There is no CI/CD pipeline yet.
+- **Saved beneficiaries are not checked during transfer.** Transfer still uses the receiver account id.
+- **Transfer consistency.** Feign calls still run inside `@Transactional` methods; a full Saga/outbox pattern is not implemented yet.
+- **Limited integration test coverage.** Unit tests cover 6 services (all except `beneficiary-service`). Full `@SpringBootTest` context tests require PostgreSQL, Kafka, and environment variables, and there is no CI/CD pipeline yet.
 - **No API gateway.** Clients call each service directly on its own port.
 
 ## Roadmap
 
-- Aadhaar masking in KYC responses
-- EMI payment debiting an account through account-service
-- Unit tests for the other services
+- Unit tests for `beneficiary-service` and end-to-end integration tests
+- Saga/outbox pattern for distributed transfers and notifications
 - Audit logs, CI/CD pipeline
 
 ## Project layout
@@ -189,5 +192,5 @@ notification-service/
 docker/init-db.sql
 docker-compose.yml
 Dockerfile
-.env.example
+.dockerignore
 ```

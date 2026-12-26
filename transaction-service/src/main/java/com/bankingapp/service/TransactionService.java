@@ -5,13 +5,14 @@ import java.util.List;
 import java.util.UUID;
 
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.bankingapp.client.AccountClient;
 import com.bankingapp.client.AccountInfo;
 import com.bankingapp.client.BalanceUpdateRequest;
-import com.bankingapp.client.NotificationClient;
+import com.bankingapp.client.CompensateRequest;
 import com.bankingapp.dto.DepositRequest;
 import com.bankingapp.dto.TransactionResponse;
 import com.bankingapp.dto.TransferRequest;
@@ -22,10 +23,14 @@ import com.bankingapp.entity.TransactionType;
 import com.bankingapp.event.TransactionCompletedEvent;
 import com.bankingapp.exception.AccountNotActiveException;
 import com.bankingapp.exception.AccountNotFoundException;
+import com.bankingapp.exception.AccountServiceException;
 import com.bankingapp.exception.InsufficientBalanceException;
 import com.bankingapp.exception.InvalidTransactionException;
 import com.bankingapp.repositories.TransactionRepository;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
+import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -34,48 +39,62 @@ import lombok.extern.slf4j.Slf4j;
 @RequiredArgsConstructor
 public class TransactionService {
 
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
     private final TransactionRepository transactionRepository;
     private final AccountClient accountClient;
-    private final NotificationClient notificationClient;
     private final ApplicationEventPublisher applicationEventPublisher;
 
     @Transactional
-    public TransactionResponse deposit(Long userId, DepositRequest request) {
+    public TransactionResponse deposit(Long userId, DepositRequest request, String idempotencyKey) {
+        String referenceId = referenceId(idempotencyKey);
+        TransactionResponse replay = replay(referenceId, request.getAccountId(), TransactionType.DEPOSIT, request.getAmount());
+        if (replay != null) {
+            return replay;
+        }
+
         AccountInfo account = getActiveOwnedAccountOrThrow(request.getAccountId(), userId);
-
-        accountClient.credit(account.id(), new BalanceUpdateRequest(request.getAmount()));
-
-        BigDecimal newBalance = account.balance().add(request.getAmount());
+        BigDecimal newBalance = creditAccount(account.id(), request.getAmount(), referenceId);
 
         Transaction txn = saveTransaction(account.id(), TransactionType.DEPOSIT,
-                request.getAmount(), newBalance, false, UUID.randomUUID().toString());
+                request.getAmount(), newBalance, false, referenceId);
 
         return toResponse(txn);
     }
 
     @Transactional
-    public TransactionResponse withdraw(Long userId, WithdrawRequest request) {
+    public TransactionResponse withdraw(Long userId, WithdrawRequest request, String idempotencyKey) {
+        String referenceId = referenceId(idempotencyKey);
+        TransactionResponse replay = replay(referenceId, request.getAccountId(), TransactionType.WITHDRAW, request.getAmount());
+        if (replay != null) {
+            return replay;
+        }
+
         AccountInfo account = getActiveOwnedAccountOrThrow(request.getAccountId(), userId);
 
         if (account.balance().compareTo(request.getAmount()) < 0) {
             throw new InsufficientBalanceException("Insufficient balance in account: " + account.id());
         }
 
-        accountClient.debit(account.id(), new BalanceUpdateRequest(request.getAmount()));
-
-        BigDecimal newBalance = account.balance().subtract(request.getAmount());
+        BigDecimal newBalance = debitAccount(account.id(), request.getAmount(), referenceId);
 
         Transaction txn = saveTransaction(account.id(), TransactionType.WITHDRAW,
-                request.getAmount(), newBalance, true, UUID.randomUUID().toString());
+                request.getAmount(), newBalance, true, referenceId);
 
         return toResponse(txn);
     }
 
     @Transactional
-    public TransactionResponse transfer(Long userId, TransferRequest request) {
+    public TransactionResponse transfer(Long userId, TransferRequest request, String idempotencyKey) {
 
         if (request.getFromAccountId().equals(request.getToAccountId())) {
             throw new InvalidTransactionException("Sender and receiver account cannot be the same");
+        }
+
+        String referenceId = referenceId(idempotencyKey);
+        TransactionResponse replay = replay(referenceId, request.getFromAccountId(), TransactionType.TRANSFER, request.getAmount());
+        if (replay != null) {
+            return replay;
         }
 
         AccountInfo sender = getActiveOwnedAccountOrThrow(request.getFromAccountId(), userId);
@@ -85,17 +104,31 @@ public class TransactionService {
             throw new InsufficientBalanceException("Insufficient balance in account: " + sender.id());
         }
 
-        String referenceId = UUID.randomUUID().toString();
+        String debitKey = referenceId + "-DR";
+        String creditKey = referenceId + "-CR";
+        String refundKey = referenceId + "-RF";
 
-        accountClient.debit(sender.id(), new BalanceUpdateRequest(request.getAmount()));
-        BigDecimal senderNewBalance = sender.balance().subtract(request.getAmount());
+        BigDecimal senderNewBalance = debitAccount(sender.id(), request.getAmount(), debitKey);
+        BigDecimal receiverNewBalance;
+        try {
+            receiverNewBalance = creditAccount(receiver.id(), request.getAmount(), creditKey);
+        } catch (AccountServiceException uncertain) {
+            BigDecimal posted = findPosted(creditKey, referenceId);
+            if (posted == null) {
+                refund(sender.id(), request.getAmount(), refundKey, debitKey, referenceId);
+                throw new InvalidTransactionException("Transfer failed. The amount was returned to your account.");
+            }
+            receiverNewBalance = posted;
+        } catch (RuntimeException failed) {
+            refund(sender.id(), request.getAmount(), refundKey, debitKey, referenceId);
+            throw new InvalidTransactionException("Transfer failed. The amount was returned to your account.");
+        }
+
         Transaction debitTxn = saveTransaction(sender.id(), TransactionType.TRANSFER, request.getAmount(),
                 senderNewBalance, true, referenceId);
 
-        accountClient.credit(receiver.id(), new BalanceUpdateRequest(request.getAmount()));
-        BigDecimal receiverNewBalance = receiver.balance().add(request.getAmount());
         saveTransaction(receiver.id(), TransactionType.TRANSFER, request.getAmount(),
-                receiverNewBalance, false, referenceId);
+                receiverNewBalance, false, creditKey);
 
         applicationEventPublisher.publishEvent(new TransactionCompletedEvent(
                 referenceId,
@@ -114,19 +147,163 @@ public class TransactionService {
                 .toList();
     }
 
-    private AccountInfo getAccountOrThrow(Long accountId) {
-        AccountInfo account;
-        try {
-            account = accountClient.getAccount(accountId);
-        } catch (Exception e) {
-            log.error("Failed to fetch account {} from account-service", accountId, e);
-            throw new AccountNotFoundException("Account not found: " + accountId);
-        }
+    private TransactionResponse replay(String referenceId, Long accountId,
+                                       TransactionType expectedType, BigDecimal expectedAmount) {
+        return transactionRepository.findByReferenceId(referenceId)
+                .map(existing -> {
+                    if (!existing.getAccountId().equals(accountId)) {
+                        throw new InvalidTransactionException("Idempotency-Key was already used for another account");
+                    }
+                    if (existing.getType() != expectedType) {
+                        throw new InvalidTransactionException("Idempotency-Key was already used for a different transaction type");
+                    }
+                    if (expectedAmount != null && existing.getAmount().compareTo(expectedAmount) != 0) {
+                        throw new InvalidTransactionException("Idempotency-Key was already used with a different amount");
+                    }
+                    return toResponse(existing);
+                })
+                .orElse(null);
+    }
 
-        if (account == null) {
-            throw new AccountNotFoundException("Account not found: " + accountId);
+    private String referenceId(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return UUID.randomUUID().toString();
         }
-        return account;
+        String key = idempotencyKey.trim();
+        if (key.length() > 60 || !key.matches("[A-Za-z0-9_-]+")) {
+            throw new InvalidTransactionException(
+                    "Idempotency-Key must be 1-60 characters and use only letters, digits, _ or -");
+        }
+        if (key.endsWith("-DR") || key.endsWith("-CR") || key.endsWith("-RF")) {
+            throw new InvalidTransactionException(
+                    "Idempotency-Key must not end with reserved suffix -DR, -CR, or -RF");
+        }
+        return key;
+    }
+
+    private BigDecimal debitAccount(Long accountId, BigDecimal amount, String key) {
+        try {
+            return postedBalance(accountClient.debit(accountId, balanceRequest(amount, key)));
+        } catch (FeignException ex) {
+            throw mapFeign(ex, accountId);
+        } catch (AccountNotFoundException | AccountNotActiveException | InsufficientBalanceException
+                | InvalidTransactionException | AccountServiceException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Debit failed for account {}", accountId, ex);
+            throw new AccountServiceException("Account service is unavailable");
+        }
+    }
+
+    private BigDecimal creditAccount(Long accountId, BigDecimal amount, String key) {
+        try {
+            return postedBalance(accountClient.credit(accountId, balanceRequest(amount, key)));
+        } catch (FeignException ex) {
+            throw mapFeign(ex, accountId);
+        } catch (AccountNotFoundException | AccountNotActiveException | InsufficientBalanceException
+                | InvalidTransactionException | AccountServiceException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Credit failed for account {}", accountId, ex);
+            throw new AccountServiceException("Account service is unavailable");
+        }
+    }
+
+    private void refund(Long senderId, BigDecimal amount, String refundKey, String debitKey, String referenceId) {
+        try {
+            postedBalance(accountClient.compensate(senderId,
+                    CompensateRequest.builder()
+                            .amount(amount)
+                            .refundKey(refundKey)
+                            .originalKey(debitKey)
+                            .build()));
+        } catch (RuntimeException ex) {
+            log.error("Refund failed for sender {} ref {}", senderId, referenceId, ex);
+            throw new AccountServiceException(
+                    "Transfer failed and the refund did not complete. Retry with Idempotency-Key: " + referenceId);
+        }
+    }
+
+    private BigDecimal findPosted(String key, String referenceId) {
+        try {
+            ResponseEntity<BigDecimal> response = accountClient.postedBalance(key);
+            if (response == null) {
+                return null;
+            }
+            return response.getBody();
+        } catch (FeignException.NotFound ex) {
+            return null;
+        } catch (RuntimeException ex) {
+            log.error("Could not confirm ledger key {}", key, ex);
+            throw new AccountServiceException(
+                    "Transfer status is unknown. Retry with Idempotency-Key: " + referenceId);
+        }
+    }
+
+    private BalanceUpdateRequest balanceRequest(BigDecimal amount, String key) {
+        return BalanceUpdateRequest.builder().amount(amount).idempotencyKey(key).build();
+    }
+
+    private BigDecimal postedBalance(ResponseEntity<BigDecimal> response) {
+        if (response == null || response.getBody() == null) {
+            throw new AccountServiceException("Account service returned an empty balance");
+        }
+        return response.getBody();
+    }
+
+    private RuntimeException mapFeign(FeignException ex, Long accountId) {
+        if (ex instanceof FeignException.NotFound) {
+            return new AccountNotFoundException("Account not found: " + accountId);
+        }
+        String message = extractMessage(ex);
+        if (ex.status() == 400) {
+            if (message != null && message.toLowerCase().contains("insufficient")) {
+                return new InsufficientBalanceException(message);
+            }
+            if (message != null && message.toLowerCase().contains("not active")) {
+                return new AccountNotActiveException(message);
+            }
+            return new InvalidTransactionException(
+                    message == null ? "Account service rejected the request" : message);
+        }
+        if (ex.status() == 409) {
+            return new InvalidTransactionException("Account was updated by another request. Please retry.");
+        }
+        log.error("Account service call failed with status {} for account {}", ex.status(), accountId, ex);
+        return new AccountServiceException("Account service is unavailable");
+    }
+
+    private String extractMessage(FeignException ex) {
+        String body = ex.contentUTF8();
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode message = OBJECT_MAPPER.readTree(body).get("message");
+            if (message != null && !message.isNull()) {
+                return message.asText();
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+        return null;
+    }
+
+    private AccountInfo getAccountOrThrow(Long accountId) {
+        try {
+            AccountInfo account = accountClient.getAccount(accountId);
+            if (account == null) {
+                throw new AccountNotFoundException("Account not found: " + accountId);
+            }
+            return account;
+        } catch (AccountNotFoundException ex) {
+            throw ex;
+        } catch (FeignException ex) {
+            throw mapFeign(ex, accountId);
+        } catch (RuntimeException ex) {
+            log.error("Failed to fetch account {} from account-service", accountId, ex);
+            throw new AccountServiceException("Account service is unavailable");
+        }
     }
 
     private AccountInfo getOwnedAccountOrThrow(Long accountId, Long userId) {
@@ -161,7 +338,7 @@ public class TransactionService {
                 .amount(amount)
                 .balanceAfter(balanceAfter)
                 .debit(debit)
-                .referenceId(debit ? referenceId : referenceId + "-CR")
+                .referenceId(referenceId)
                 .status(TransactionStatus.SUCCESS)
                 .build();
         return transactionRepository.save(txn);

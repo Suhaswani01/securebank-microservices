@@ -17,6 +17,10 @@ public class TransactionEventConsumer {
 
     @KafkaListener(topics = "transaction-events", groupId = "notification-group")
     public void handle(TransactionCompletedEvent event) {
+        if (event == null) {
+            log.warn("Received null transaction event, skipping");
+            return;
+        }
         log.info("Received transaction event {}", event.getReferenceId());
 
         if (event.getFromUserId() != null) {

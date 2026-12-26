@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -32,25 +33,28 @@ public class TransactionController {
     @PostMapping("/deposit")
     public ResponseEntity<TransactionResponse> deposit(
             @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody DepositRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(transactionService.deposit(user.userId(), request));
+                .body(transactionService.deposit(user.userId(), request, idempotencyKey));
     }
 
     @PostMapping("/withdraw")
     public ResponseEntity<TransactionResponse> withdraw(
             @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody WithdrawRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(transactionService.withdraw(user.userId(), request));
+                .body(transactionService.withdraw(user.userId(), request, idempotencyKey));
     }
 
     @PostMapping("/transfer")
     public ResponseEntity<TransactionResponse> transfer(
             @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody TransferRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(transactionService.transfer(user.userId(), request));
+                .body(transactionService.transfer(user.userId(), request, idempotencyKey));
     }
 
     @GetMapping("/{accountId}/history")

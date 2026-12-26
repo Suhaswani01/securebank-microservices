@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.List;
 
@@ -33,7 +34,10 @@ public class InternalApiKeyFilter extends OncePerRequestFilter {
 
         String key = request.getHeader("X-Internal-Key");
 
-        if (key != null && MessageDigest.isEqual(key.getBytes(), internalApiKey.getBytes())) {
+        if (key != null && internalApiKey != null && !internalApiKey.isBlank()
+                && MessageDigest.isEqual(
+                        key.getBytes(StandardCharsets.UTF_8),
+                        internalApiKey.getBytes(StandardCharsets.UTF_8))) {
             SecurityContextHolder.getContext().setAuthentication(
                     new UsernamePasswordAuthenticationToken(
                             "internal-service", null, List.of(new SimpleGrantedAuthority("ROLE_INTERNAL"))));

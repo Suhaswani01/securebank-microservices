@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.bankingapp.dto.AccountResponse;
 import com.bankingapp.dto.BalanceUpdateRequest;
+import com.bankingapp.dto.CompensateRequest;
 import com.bankingapp.dto.CreateAccountRequest;
 import com.bankingapp.dto.UpdateStatusRequest;
 import com.bankingapp.security.AuthenticatedUser;
@@ -75,22 +76,35 @@ public class AccountController {
         return ResponseEntity.ok(accountService.updateStatus(id, request.getStatus()));
     }
     @PostMapping("/internal/{id}/debit")
-    public ResponseEntity<Void> debitAccount(
+    public ResponseEntity<BigDecimal> debitAccount(
             @PathVariable Long id,
             @Valid @RequestBody BalanceUpdateRequest request) {
 
-        accountService.debit(id, request.getAmount());
-        return ResponseEntity.ok().build();
+        return ResponseEntity.ok(accountService.debit(id, request.getAmount(), request.getIdempotencyKey()));
     }
 
     @PostMapping("/internal/{id}/credit")
-    public ResponseEntity<Void> creditAccount(
+    public ResponseEntity<BigDecimal> creditAccount(
             @PathVariable Long id,
             @Valid @RequestBody BalanceUpdateRequest request) {
 
-        accountService.credit(id, request.getAmount());
-        return ResponseEntity.ok().build();
+        return ResponseEntity.ok(accountService.credit(id, request.getAmount(), request.getIdempotencyKey()));
     }
+
+    @PostMapping("/internal/{id}/compensate")
+    public ResponseEntity<BigDecimal> compensate(
+            @PathVariable Long id,
+            @Valid @RequestBody CompensateRequest request) {
+
+        return ResponseEntity.ok(accountService.compensate(
+                id, request.getAmount(), request.getRefundKey(), request.getOriginalKey()));
+    }
+
+    @GetMapping("/internal/idempotency/{key}")
+    public ResponseEntity<BigDecimal> postedBalance(@PathVariable String key) {
+        return ResponseEntity.ok(accountService.postedBalance(key));
+    }
+
     @GetMapping("/internal/{id}")
     public ResponseEntity<AccountResponse> getAccountInternal(@PathVariable Long id) {
         return ResponseEntity.ok(accountService.getAccountById(id));

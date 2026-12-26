@@ -33,7 +33,6 @@ public class KycRecord {
 
     private String remarks; // reason, filled in when rejected
 
-    @Column(updatable = false)
     private LocalDateTime submittedOn;
 
     private LocalDateTime reviewedOn;

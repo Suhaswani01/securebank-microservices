@@ -11,9 +11,13 @@ import com.bankingapp.dto.AccountResponse;
 import com.bankingapp.dto.CreateAccountRequest;
 import com.bankingapp.entity.Account;
 import com.bankingapp.entity.AccountStatus;
+import com.bankingapp.entity.LedgerRequest;
+import com.bankingapp.exception.AccountNotActiveException;
 import com.bankingapp.exception.AccountNotFoundException;
+import com.bankingapp.exception.IdempotencyConflictException;
 import com.bankingapp.exception.InsufficientBalanceException;
 import com.bankingapp.repositories.AccountRepository;
+import com.bankingapp.repositories.LedgerRequestRepository;
 
 import lombok.RequiredArgsConstructor;
 
@@ -22,6 +26,7 @@ import lombok.RequiredArgsConstructor;
 public class AccountService {
 
     private final AccountRepository accountRepository;
+    private final LedgerRequestRepository ledgerRequestRepository;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     public AccountResponse createAccount(Long userId, CreateAccountRequest request) {
@@ -95,27 +100,117 @@ public class AccountService {
         Account updated = accountRepository.save(account);
         return toResponse(updated);
     }
-     @Transactional
-     public void debit(Long accountId, BigDecimal amount) {
-    	    Account account = accountRepository.findById(accountId)
-    	            .orElseThrow(() -> new AccountNotFoundException("Account not found: " + accountId));
+    @Transactional
+    public BigDecimal debit(Long accountId, BigDecimal amount, String idempotencyKey) {
+        return apply(accountId, amount, idempotencyKey, true);
+    }
 
-    	    if (account.getBalance().compareTo(amount) < 0) {
-    	        throw new InsufficientBalanceException("Insufficient balance in account: " + accountId);
-    	    }
+    @Transactional
+    public BigDecimal credit(Long accountId, BigDecimal amount, String idempotencyKey) {
+        return apply(accountId, amount, idempotencyKey, false);
+    }
 
-    	    account.setBalance(account.getBalance().subtract(amount));
-    	    accountRepository.save(account);
-    	}
+    /**
+     * Puts the amount back and removes the original debit key so a retry can run again.
+     * A repeated refund key returns the balance already stored for that refund.
+     */
+    @Transactional
+    public BigDecimal compensate(Long accountId, BigDecimal amount, String refundKey, String originalKey) {
+        Account account = lockAccount(accountId);
+        LedgerRequest existingRefund = ledgerRequestRepository.findById(refundKey).orElse(null);
+        if (existingRefund != null) {
+            return verifyReplay(existingRefund, accountId, amount, false);
+        }
 
-    	@Transactional
-    	public void credit(Long accountId, BigDecimal amount) {
-    	    Account account = accountRepository.findById(accountId)
-    	            .orElseThrow(() -> new AccountNotFoundException("Account not found: " + accountId));
+        LedgerRequest original = ledgerRequestRepository.findById(originalKey)
+                .orElseThrow(() -> new IdempotencyConflictException(
+                        "Original debit not found for compensation: " + originalKey));
+        if (!original.getAccountId().equals(accountId)) {
+            throw new IdempotencyConflictException("Original debit key belongs to another account");
+        }
+        if (Boolean.FALSE.equals(original.getDebit())) {
+            throw new IdempotencyConflictException("Original ledger entry is not a debit");
+        }
+        if (original.getAmount() != null && original.getAmount().compareTo(amount) != 0) {
+            throw new IdempotencyConflictException("Refund amount does not match the original debit amount");
+        }
 
-    	    account.setBalance(account.getBalance().add(amount));
-    	    accountRepository.save(account);
-    	}
+        account.setBalance(account.getBalance().add(amount));
+        accountRepository.save(account);
+        ledgerRequestRepository.deleteById(originalKey);
+        ledgerRequestRepository.save(LedgerRequest.builder()
+                .idempotencyKey(refundKey)
+                .accountId(accountId)
+                .amount(amount)
+                .debit(false)
+                .balanceAfter(account.getBalance())
+                .build());
+        return account.getBalance();
+    }
+
+    public BigDecimal postedBalance(String idempotencyKey) {
+        return ledgerRequestRepository.findById(idempotencyKey)
+                .map(LedgerRequest::getBalanceAfter)
+                .orElseThrow(() -> new AccountNotFoundException("Ledger request not found"));
+    }
+
+    private BigDecimal apply(Long accountId, BigDecimal amount, String idempotencyKey, boolean debit) {
+        LedgerRequest alreadyPosted = ledgerRequestRepository.findById(idempotencyKey).orElse(null);
+        if (alreadyPosted != null) {
+            return verifyReplay(alreadyPosted, accountId, amount, debit);
+        }
+
+        Account account = lockActiveAccount(accountId);
+        LedgerRequest existing = ledgerRequestRepository.findById(idempotencyKey).orElse(null);
+        if (existing != null) {
+            return verifyReplay(existing, accountId, amount, debit);
+        }
+
+        if (debit && account.getBalance().compareTo(amount) < 0) {
+            throw new InsufficientBalanceException("Insufficient balance in account: " + accountId);
+        }
+
+        BigDecimal updated = debit
+                ? account.getBalance().subtract(amount)
+                : account.getBalance().add(amount);
+        account.setBalance(updated);
+        accountRepository.save(account);
+        ledgerRequestRepository.save(LedgerRequest.builder()
+                .idempotencyKey(idempotencyKey)
+                .accountId(accountId)
+                .amount(amount)
+                .debit(debit)
+                .balanceAfter(updated)
+                .build());
+        return updated;
+    }
+
+    private BigDecimal verifyReplay(LedgerRequest existing, Long accountId, BigDecimal amount, boolean debit) {
+        if (!existing.getAccountId().equals(accountId)) {
+            throw new IdempotencyConflictException("Idempotency key already used for another account");
+        }
+        if (existing.getDebit() != null && existing.getDebit() != debit) {
+            throw new IdempotencyConflictException("Idempotency key already used for a different operation");
+        }
+        if (existing.getAmount() != null && existing.getAmount().compareTo(amount) != 0) {
+            throw new IdempotencyConflictException("Idempotency key already used with a different amount");
+        }
+        return existing.getBalanceAfter();
+    }
+
+    private Account lockAccount(Long accountId) {
+        return accountRepository.findByIdForUpdate(accountId)
+                .orElseThrow(() -> new AccountNotFoundException("Account not found: " + accountId));
+    }
+
+    private Account lockActiveAccount(Long accountId) {
+        Account account = lockAccount(accountId);
+        if (account.getStatus() != AccountStatus.ACTIVE) {
+            throw new AccountNotActiveException("Account is not active: " + accountId);
+        }
+        return account;
+    }
+
     	public AccountResponse getAccountById(Long accountId) {
     	    Account account = accountRepository.findById(accountId)
     	            .orElseThrow(() -> new AccountNotFoundException("Account not found: " + accountId));

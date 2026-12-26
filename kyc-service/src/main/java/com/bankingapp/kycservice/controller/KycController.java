@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.bankingapp.kycservice.dto.KycResponse;
+import com.bankingapp.kycservice.dto.KycStatusResponse;
 import com.bankingapp.kycservice.dto.ReviewKycRequest;
 import com.bankingapp.kycservice.dto.SubmitKycRequest;
 import com.bankingapp.kycservice.security.AuthenticatedUser;
@@ -20,6 +21,8 @@ import com.bankingapp.kycservice.service.KycService;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/kyc")
@@ -39,6 +42,17 @@ public class KycController {
     @GetMapping("/me")
     public ResponseEntity<KycResponse> myKyc(@AuthenticationPrincipal AuthenticatedUser user) {
         return ResponseEntity.ok(kycService.getMyKyc(user.userId()));
+    }
+
+    @GetMapping("/pending")
+    @PreAuthorize("hasAnyRole('EMPLOYEE','ADMIN')")
+    public ResponseEntity<List<KycResponse>> pending() {
+        return ResponseEntity.ok(kycService.pending());
+    }
+
+    @GetMapping("/internal/users/{userId}")
+    public ResponseEntity<KycStatusResponse> status(@PathVariable Long userId) {
+        return ResponseEntity.ok(kycService.statusForUser(userId));
     }
 
     @PutMapping("/{id}/review")

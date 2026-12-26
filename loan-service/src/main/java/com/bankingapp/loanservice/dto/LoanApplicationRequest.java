@@ -9,14 +9,16 @@ import java.math.BigDecimal;
 public class LoanApplicationRequest {
 
     @NotBlank(message = "Loan type is required")
+    @Pattern(regexp = "HOME|PERSONAL|EDUCATION|VEHICLE",
+            message = "Loan type must be HOME, PERSONAL, EDUCATION, or VEHICLE")
     private String loanType;
 
     @NotNull @Positive(message = "Principal amount must be greater than zero")
+    @Digits(integer = 17, fraction = 2, message = "Principal amount must have at most 2 decimal places")
     private BigDecimal principalAmount;
 
-    @NotNull @Positive(message = "Interest rate must be greater than zero")
-    private BigDecimal interestRate;
-
-    @NotNull @Min(value = 1, message = "Tenure must be at least 1 month")
+    @NotNull
+    @Min(value = 1, message = "Tenure must be at least 1 month")
+    @Max(value = 360, message = "Tenure cannot exceed 360 months")
     private Integer tenureMonths;
 }

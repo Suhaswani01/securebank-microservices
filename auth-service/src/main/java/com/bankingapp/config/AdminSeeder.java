@@ -38,8 +38,9 @@ public class AdminSeeder {
             log.warn("ADMIN_EMAIL or ADMIN_PASSWORD not set, admin seed skipped");
             return;
         }
+        String normalizedEmail = adminEmail.trim().toLowerCase(java.util.Locale.ROOT);
         try {
-            if (userRepository.existsByEmail(adminEmail)) {
+            if (userRepository.existsByEmail(normalizedEmail)) {
                 log.info("Admin user already exists, seed skipped");
                 return;
             }
@@ -48,7 +49,7 @@ public class AdminSeeder {
 
             User admin = User.builder()
                     .fullName("System Admin")
-                    .email(adminEmail)
+                    .email(normalizedEmail)
                     .password(passwordEncoder.encode(adminPassword))
                     .roles(new HashSet<>(Set.of(adminRole)))
                     .build();

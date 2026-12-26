@@ -1,5 +1,6 @@
 package com.bankingapp.service;
 
+import java.util.Locale;
 import java.util.Set;
 
 import org.springframework.security.authentication.AuthenticationManager;
@@ -14,7 +15,9 @@ import com.bankingapp.dto.RegisterRequest;
 import com.bankingapp.dto.RegisterResponse;
 import com.bankingapp.entity.Role;
 import com.bankingapp.entity.User;
+import com.bankingapp.exception.RoleNotFoundException;
 import com.bankingapp.exception.UserAlreadyExistsException;
+import com.bankingapp.exception.UserNotFoundException;
 import com.bankingapp.repositories.RoleRepository;
 import com.bankingapp.repositories.UserRepository;
 import com.bankingapp.security.JwtUtil;
@@ -32,18 +35,20 @@ public class AuthService {
     private final JwtUtil jwtUtil;
 
     public RegisterResponse register(RegisterRequest request) {
+        String email = normalizeEmail(request.getEmail());
 
-        if (userRepository.existsByEmail(request.getEmail())) {
+        if (userRepository.existsByEmail(email)) {
             throw new UserAlreadyExistsException("Email already registered");
         }
 
         Role customerRole = roleRepository.findByName("ROLE_CUSTOMER")
-                .orElseThrow(() -> new RuntimeException("Default role not found. Did RoleSeeder run?"));
+                .orElseThrow(() -> new RoleNotFoundException("Default role not found. Did RoleSeeder run?"));
 
         User user = User.builder()
-                .fullName(request.getFullName())
-                .email(request.getEmail())
+                .fullName(request.getFullName().trim())
+                .email(email)
                 .password(passwordEncoder.encode(request.getPassword()))
+                .mobileNumber(request.getMobileNumber())
                 .roles(Set.of(customerRole))
                 .build();
 
@@ -57,17 +62,18 @@ public class AuthService {
     }
 
     public RegisterResponse createStaff(CreateStaffRequest request) {
+        String email = normalizeEmail(request.getEmail());
 
-        if (userRepository.existsByEmail(request.getEmail())) {
+        if (userRepository.existsByEmail(email)) {
             throw new UserAlreadyExistsException("Email already registered");
         }
 
         Role role = roleRepository.findByName("ROLE_" + request.getRole())
-                .orElseThrow(() -> new RuntimeException("Role not found: " + request.getRole()));
+                .orElseThrow(() -> new RoleNotFoundException("Role not found: " + request.getRole()));
 
         User user = User.builder()
-                .fullName(request.getFullName())
-                .email(request.getEmail())
+                .fullName(request.getFullName().trim())
+                .email(email)
                 .password(passwordEncoder.encode(request.getPassword()))
                 .roles(Set.of(role))
                 .build();
@@ -82,14 +88,14 @@ public class AuthService {
     }
 
     public LoginResponse login(LoginRequest request) {
+        String email = normalizeEmail(request.getEmail());
 
         authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(
-                        request.getEmail(), request.getPassword())
+                new UsernamePasswordAuthenticationToken(email, request.getPassword())
         );
 
-        User user = userRepository.findByEmail(request.getEmail())
-                .orElseThrow(() -> new RuntimeException(" User not found"));
+        User user = userRepository.findByEmail(email)
+                .orElseThrow(() -> new UserNotFoundException("User not found"));
 
         String role = user.getRoles().stream()
                 .findFirst()
@@ -103,5 +109,9 @@ public class AuthService {
                 .userId(user.getId())
                 .role(role)
                 .build();
+    }
+
+    private String normalizeEmail(String email) {
+        return email.trim().toLowerCase(Locale.ROOT);
     }
 }
