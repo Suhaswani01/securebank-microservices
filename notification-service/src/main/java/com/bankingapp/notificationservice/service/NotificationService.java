@@ -19,7 +19,17 @@ public class NotificationService {
 
     public NotificationResponse send(SendNotificationRequest request) {
 
-        
+        String ref = request.getReferenceId();
+        if (ref != null && !ref.isBlank()) {
+            var existing = notificationRepository.findByUserIdAndTypeAndReferenceId(
+                    request.getUserId(), request.getType(), ref);
+            if (existing.isPresent()) {
+                log.info("Skipping duplicate notification for user {} type {} ref {}",
+                        request.getUserId(), request.getType(), ref);
+                return toResponse(existing.get());
+            }
+        }
+
         log.info("Sending notification to user {}: [{}] {}",
                 request.getUserId(), request.getType(), request.getMessage());
 
@@ -27,6 +37,7 @@ public class NotificationService {
                 .userId(request.getUserId())
                 .type(request.getType())
                 .message(request.getMessage())
+                .referenceId(ref == null || ref.isBlank() ? null : ref)
                 .build();
 
         return toResponse(notificationRepository.save(notification));

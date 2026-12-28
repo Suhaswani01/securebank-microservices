@@ -13,8 +13,10 @@ public class LoanApplicationRequest {
             message = "Loan type must be HOME, PERSONAL, EDUCATION, or VEHICLE")
     private String loanType;
 
-    @NotNull @Positive(message = "Principal amount must be greater than zero")
-    @Digits(integer = 17, fraction = 2, message = "Principal amount must have at most 2 decimal places")
+    @NotNull
+    @DecimalMin(value = "100.00", message = "Principal amount must be at least 100.00")
+    @DecimalMax(value = "100000000.00", message = "Principal amount cannot exceed 100000000.00")
+    @Digits(integer = 9, fraction = 2, message = "Principal amount must have at most 2 decimal places")
     private BigDecimal principalAmount;
 
     @NotNull

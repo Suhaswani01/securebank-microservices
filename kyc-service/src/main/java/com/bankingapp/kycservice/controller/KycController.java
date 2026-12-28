@@ -58,9 +58,10 @@ public class KycController {
     @PutMapping("/{id}/review")
     @PreAuthorize("hasAnyRole('EMPLOYEE','ADMIN')")
     public ResponseEntity<KycResponse> review(
+            @AuthenticationPrincipal AuthenticatedUser user,
             @PathVariable Long id,
             @Valid @RequestBody ReviewKycRequest request) {
 
-        return ResponseEntity.ok(kycService.reviewKyc(id, request));
+        return ResponseEntity.ok(kycService.reviewKyc(id, request, user.userId()));
     }
 }

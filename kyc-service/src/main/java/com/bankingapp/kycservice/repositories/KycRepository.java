@@ -16,6 +16,10 @@ public interface KycRepository extends JpaRepository<KycRecord, Long> {
     List<KycRecord> findByStatus(KycStatus status);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT k FROM KycRecord k WHERE k.userId = :userId")
+    Optional<KycRecord> findByUserIdForUpdate(@Param("userId") Long userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT k FROM KycRecord k WHERE k.id = :id")
     Optional<KycRecord> findByIdForUpdate(@Param("id") Long id);
 }

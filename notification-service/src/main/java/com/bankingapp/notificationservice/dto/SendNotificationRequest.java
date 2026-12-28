@@ -18,4 +18,7 @@ public class SendNotificationRequest {
     @NotBlank(message = "Message is required")
     @Size(max = 1000, message = "Message must be at most 1000 characters")
     private String message;
+
+    @Size(max = 100, message = "Reference ID must be at most 100 characters")
+    private String referenceId;
 }

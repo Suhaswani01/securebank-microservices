@@ -50,14 +50,18 @@ public class LoanController {
 
     @PutMapping("/{id}/approve")
     @PreAuthorize("hasAnyRole('EMPLOYEE','ADMIN')")
-    public ResponseEntity<LoanResponse> approve(@PathVariable Long id) {
-        return ResponseEntity.ok(loanService.approveLoan(id));
+    public ResponseEntity<LoanResponse> approve(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @PathVariable Long id) {
+        return ResponseEntity.ok(loanService.approveLoan(id, user.userId()));
     }
 
     @PutMapping("/{id}/reject")
     @PreAuthorize("hasAnyRole('EMPLOYEE','ADMIN')")
-    public ResponseEntity<LoanResponse> reject(@PathVariable Long id) {
-        return ResponseEntity.ok(loanService.rejectLoan(id));
+    public ResponseEntity<LoanResponse> reject(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @PathVariable Long id) {
+        return ResponseEntity.ok(loanService.rejectLoan(id, user.userId()));
     }
 
     @GetMapping("/{id}/emi-schedule")

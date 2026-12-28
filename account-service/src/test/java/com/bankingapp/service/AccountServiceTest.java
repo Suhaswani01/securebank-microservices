@@ -78,6 +78,32 @@ class AccountServiceTest {
     }
 
     @Test
+    void compensate_existingRefundWithDifferentAmount_throwsConflictAndDoesNotCredit() {
+        when(accountRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(account(1L, "400.00", AccountStatus.ACTIVE)));
+        when(ledgerRequestRepository.findById("ref-RF")).thenReturn(Optional.of(LedgerRequest.builder()
+                .idempotencyKey("ref-RF")
+                .accountId(1L)
+                .amount(new BigDecimal("50.00"))
+                .debit(false)
+                .balanceAfter(new BigDecimal("450.00"))
+                .build()));
+        when(ledgerRequestRepository.findById("ref-DR")).thenReturn(Optional.of(LedgerRequest.builder()
+                .idempotencyKey("ref-DR")
+                .accountId(1L)
+                .amount(new BigDecimal("100.00"))
+                .debit(true)
+                .balanceAfter(new BigDecimal("400.00"))
+                .build()));
+
+        assertThatThrownBy(() -> accountService.compensate(1L, new BigDecimal("100.00"), "ref-RF", "ref-DR"))
+                .isInstanceOf(IdempotencyConflictException.class)
+                .hasMessageContaining("different amount");
+
+        verify(accountRepository, never()).save(any());
+        verify(ledgerRequestRepository, never()).deleteById("ref-DR");
+    }
+
+    @Test
     void compensate_originalWasCredit_throwsConflict() {
         when(accountRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(account(1L, "400.00", AccountStatus.ACTIVE)));
         when(ledgerRequestRepository.findById("ref-RF")).thenReturn(Optional.empty());
@@ -150,6 +176,44 @@ class AccountServiceTest {
         assertThatThrownBy(() -> accountService.credit(1L, new BigDecimal("100.00"), "k1"))
                 .isInstanceOf(IdempotencyConflictException.class)
                 .hasMessageContaining("different operation");
+
+        verify(accountRepository, never()).save(any());
+    }
+
+    @Test
+    void updateStatus_closeNonZeroBalance_throwsIllegalState() {
+        when(accountRepository.findById(1L)).thenReturn(Optional.of(account(1L, "10.00", AccountStatus.ACTIVE)));
+
+        assertThatThrownBy(() -> accountService.updateStatus(1L, AccountStatus.CLOSED))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("zero");
+
+        verify(accountRepository, never()).save(any());
+    }
+
+    @Test
+    void updateStatus_reopenClosedAccount_throwsIllegalState() {
+        when(accountRepository.findById(1L)).thenReturn(Optional.of(account(1L, "0.00", AccountStatus.CLOSED)));
+
+        assertThatThrownBy(() -> accountService.updateStatus(1L, AccountStatus.ACTIVE))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("reopened");
+
+        verify(accountRepository, never()).save(any());
+    }
+
+    @Test
+    void debit_existingNullAmount_failsClosed() {
+        when(ledgerRequestRepository.findById("k-null")).thenReturn(Optional.of(LedgerRequest.builder()
+                .idempotencyKey("k-null")
+                .accountId(1L)
+                .amount(null)
+                .debit(true)
+                .balanceAfter(new BigDecimal("400.00"))
+                .build()));
+
+        assertThatThrownBy(() -> accountService.debit(1L, new BigDecimal("100.00"), "k-null"))
+                .isInstanceOf(IdempotencyConflictException.class);
 
         verify(accountRepository, never()).save(any());
     }

@@ -96,6 +96,13 @@ public class AccountService {
         Account account = accountRepository.findById(accountId)
                 .orElseThrow(() -> new AccountNotFoundException("Account not found"));
 
+        if (account.getStatus() == AccountStatus.CLOSED && newStatus != AccountStatus.CLOSED) {
+            throw new IllegalStateException("Closed account cannot be reopened");
+        }
+        if (newStatus == AccountStatus.CLOSED && account.getBalance().compareTo(BigDecimal.ZERO) != 0) {
+            throw new IllegalStateException("Account balance must be zero before closing");
+        }
+
         account.setStatus(newStatus);
         Account updated = accountRepository.save(account);
         return toResponse(updated);
@@ -112,39 +119,53 @@ public class AccountService {
 
     /**
      * Puts the amount back and removes the original debit key so a retry can run again.
-     * A repeated refund key returns the balance already stored for that refund.
+     * If the original debit is already gone and the refund key exists, returns the stored balance
+     * so retrying the refund call itself is idempotent. If the caller retried the transfer and
+     * created a new debit under the same key, the new debit is refunded and the refund row updated.
      */
     @Transactional
     public BigDecimal compensate(Long accountId, BigDecimal amount, String refundKey, String originalKey) {
         Account account = lockAccount(accountId);
+        LedgerRequest original = ledgerRequestRepository.findById(originalKey).orElse(null);
         LedgerRequest existingRefund = ledgerRequestRepository.findById(refundKey).orElse(null);
-        if (existingRefund != null) {
-            return verifyReplay(existingRefund, accountId, amount, false);
+        if (original == null) {
+            if (existingRefund != null) {
+                return verifyReplay(existingRefund, accountId, amount, false);
+            }
+            throw new IdempotencyConflictException(
+                    "Original debit not found for compensation: " + originalKey);
         }
-
-        LedgerRequest original = ledgerRequestRepository.findById(originalKey)
-                .orElseThrow(() -> new IdempotencyConflictException(
-                        "Original debit not found for compensation: " + originalKey));
         if (!original.getAccountId().equals(accountId)) {
             throw new IdempotencyConflictException("Original debit key belongs to another account");
         }
-        if (Boolean.FALSE.equals(original.getDebit())) {
+        if (original.getDebit() == null || !original.getDebit()) {
             throw new IdempotencyConflictException("Original ledger entry is not a debit");
         }
-        if (original.getAmount() != null && original.getAmount().compareTo(amount) != 0) {
+        if (original.getAmount() == null || original.getAmount().compareTo(amount) != 0) {
             throw new IdempotencyConflictException("Refund amount does not match the original debit amount");
+        }
+        if (existingRefund != null) {
+            verifyReplay(existingRefund, accountId, amount, false);
         }
 
         account.setBalance(account.getBalance().add(amount));
         accountRepository.save(account);
         ledgerRequestRepository.deleteById(originalKey);
-        ledgerRequestRepository.save(LedgerRequest.builder()
-                .idempotencyKey(refundKey)
-                .accountId(accountId)
-                .amount(amount)
-                .debit(false)
-                .balanceAfter(account.getBalance())
-                .build());
+        if (existingRefund != null) {
+            existingRefund.setAccountId(accountId);
+            existingRefund.setAmount(amount);
+            existingRefund.setDebit(false);
+            existingRefund.setBalanceAfter(account.getBalance());
+            ledgerRequestRepository.save(existingRefund);
+        } else {
+            ledgerRequestRepository.save(LedgerRequest.builder()
+                    .idempotencyKey(refundKey)
+                    .accountId(accountId)
+                    .amount(amount)
+                    .debit(false)
+                    .balanceAfter(account.getBalance())
+                    .build());
+        }
         return account.getBalance();
     }
 
@@ -189,10 +210,10 @@ public class AccountService {
         if (!existing.getAccountId().equals(accountId)) {
             throw new IdempotencyConflictException("Idempotency key already used for another account");
         }
-        if (existing.getDebit() != null && existing.getDebit() != debit) {
+        if (existing.getDebit() == null || existing.getDebit() != debit) {
             throw new IdempotencyConflictException("Idempotency key already used for a different operation");
         }
-        if (existing.getAmount() != null && existing.getAmount().compareTo(amount) != 0) {
+        if (existing.getAmount() == null || existing.getAmount().compareTo(amount) != 0) {
             throw new IdempotencyConflictException("Idempotency key already used with a different amount");
         }
         return existing.getBalanceAfter();

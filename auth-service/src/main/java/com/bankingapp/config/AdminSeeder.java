@@ -40,8 +40,15 @@ public class AdminSeeder {
         }
         String normalizedEmail = adminEmail.trim().toLowerCase(java.util.Locale.ROOT);
         try {
-            if (userRepository.existsByEmail(normalizedEmail)) {
-                log.info("Admin user already exists, seed skipped");
+            var existingOpt = userRepository.findByEmail(normalizedEmail);
+            if (existingOpt.isPresent()) {
+                boolean isAdmin = existingOpt.get().getRoles().stream()
+                        .anyMatch(r -> "ROLE_ADMIN".equals(r.getName()));
+                if (isAdmin) {
+                    log.info("Admin user already exists, seed skipped");
+                } else {
+                    log.warn("ADMIN_EMAIL already belongs to a non-admin user; admin seed skipped");
+                }
                 return;
             }
             Role adminRole = roleRepository.findByName("ROLE_ADMIN")

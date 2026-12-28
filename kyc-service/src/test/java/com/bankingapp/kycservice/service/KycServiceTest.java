@@ -1,9 +1,13 @@
 package com.bankingapp.kycservice.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+
+import com.bankingapp.kycservice.exception.InvalidKycStateException;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -42,7 +46,7 @@ class KycServiceTest {
                 .submittedOn(oldTime)
                 .reviewedOn(oldTime.plusDays(1))
                 .build();
-        when(kycRepository.findByUserId(10L)).thenReturn(Optional.of(existing));
+        when(kycRepository.findByUserIdForUpdate(10L)).thenReturn(Optional.of(existing));
         when(kycRepository.save(any(KycRecord.class))).thenAnswer(inv -> inv.getArgument(0));
 
         var resp = kycService.submitKyc(10L, SubmitKycRequest.builder()
@@ -70,9 +74,30 @@ class KycServiceTest {
         var resp = kycService.reviewKyc(5L, ReviewKycRequest.builder()
                 .status(KycStatus.VERIFIED)
                 .remarks("ok")
-                .build());
+                .build(), 99L);
 
         assertThat(resp.getStatus()).isEqualTo(KycStatus.VERIFIED);
         verify(kycRepository).findByIdForUpdate(5L);
+    }
+
+    @Test
+    void reviewKyc_selfReview_throwsInvalidState() {
+        KycRecord record = KycRecord.builder()
+                .id(5L)
+                .userId(10L)
+                .documentType("PAN")
+                .documentNumber("ABCDE1234F")
+                .status(KycStatus.PENDING)
+                .build();
+        when(kycRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(record));
+
+        assertThatThrownBy(() -> kycService.reviewKyc(5L, ReviewKycRequest.builder()
+                .status(KycStatus.VERIFIED)
+                .remarks("self")
+                .build(), 10L))
+                .isInstanceOf(InvalidKycStateException.class)
+                .hasMessageContaining("own KYC");
+
+        verify(kycRepository, never()).save(any());
     }
 }

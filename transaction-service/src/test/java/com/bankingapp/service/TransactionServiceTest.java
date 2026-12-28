@@ -265,6 +265,7 @@ class TransactionServiceTest {
 
     @Test
     void deposit_sameIdempotencyKey_doesNotCreditAgain() {
+        when(accountClient.getAccount(1L)).thenReturn(account(1L, OWNER_ID, "600", "ACTIVE"));
         Transaction existing = Transaction.builder()
                 .accountId(1L)
                 .type(TransactionType.DEPOSIT)
@@ -283,7 +284,20 @@ class TransactionServiceTest {
     }
 
     @Test
+    void deposit_sameIdempotencyKeyOtherUser_throwsNotFoundWithoutLeakingReplay() {
+        when(accountClient.getAccount(1L)).thenReturn(account(1L, OWNER_ID, "600", "ACTIVE"));
+        DepositRequest request = depositRequest(1L, "100");
+
+        assertThatThrownBy(() -> transactionService.deposit(ATTACKER_ID, request, "dep-1"))
+                .isInstanceOf(AccountNotFoundException.class);
+
+        verify(transactionRepository, never()).findByReferenceId(any());
+        verify(accountClient, never()).credit(any(), any());
+    }
+
+    @Test
     void deposit_sameIdempotencyKeyDifferentAmount_throwsInvalid() {
+        when(accountClient.getAccount(1L)).thenReturn(account(1L, OWNER_ID, "600", "ACTIVE"));
         Transaction existing = Transaction.builder()
                 .accountId(1L)
                 .type(TransactionType.DEPOSIT)
@@ -304,6 +318,7 @@ class TransactionServiceTest {
 
     @Test
     void deposit_sameIdempotencyKeyDifferentType_throwsInvalid() {
+        when(accountClient.getAccount(1L)).thenReturn(account(1L, OWNER_ID, "400", "ACTIVE"));
         Transaction existing = Transaction.builder()
                 .accountId(1L)
                 .type(TransactionType.WITHDRAW)
@@ -319,6 +334,33 @@ class TransactionServiceTest {
                 .isInstanceOf(InvalidTransactionException.class)
                 .hasMessageContaining("different transaction type");
 
+        verify(accountClient, never()).credit(any(), any());
+    }
+
+    @Test
+    void transfer_sameIdempotencyKeyDifferentRecipient_throwsInvalid() {
+        when(accountClient.getAccount(1L)).thenReturn(account(1L, OWNER_ID, "400", "ACTIVE"));
+        Transaction existing = Transaction.builder()
+                .accountId(1L)
+                .counterpartyAccountId(2L)
+                .type(TransactionType.TRANSFER)
+                .amount(new BigDecimal("100"))
+                .balanceAfter(new BigDecimal("400"))
+                .debit(true)
+                .referenceId("tr-1")
+                .status(com.bankingapp.entity.TransactionStatus.SUCCESS)
+                .build();
+        when(transactionRepository.findByReferenceId("tr-1")).thenReturn(Optional.of(existing));
+        TransferRequest request = mock(TransferRequest.class);
+        when(request.getFromAccountId()).thenReturn(1L);
+        when(request.getToAccountId()).thenReturn(3L);
+        when(request.getAmount()).thenReturn(new BigDecimal("100"));
+
+        assertThatThrownBy(() -> transactionService.transfer(OWNER_ID, request, "tr-1"))
+                .isInstanceOf(InvalidTransactionException.class)
+                .hasMessageContaining("different recipient");
+
+        verify(accountClient, never()).debit(any(), any());
         verify(accountClient, never()).credit(any(), any());
     }
 

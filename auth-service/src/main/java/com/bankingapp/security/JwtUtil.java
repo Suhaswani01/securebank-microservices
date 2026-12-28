@@ -37,7 +37,8 @@ public class JwtUtil {
     }
 
     public Long extractUserId(String token) {
-        return extractClaim(token, claims -> claims.get("userId", Long.class));
+        Number id = extractClaim(token, claims -> claims.get("userId", Number.class));
+        return id == null ? null : id.longValue();
     }
 
     public String extractRole(String token) {

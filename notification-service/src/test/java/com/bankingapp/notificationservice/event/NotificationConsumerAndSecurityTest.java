@@ -1,7 +1,14 @@
 package com.bankingapp.notificationservice.event;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+
+import java.math.BigDecimal;
+import org.mockito.ArgumentCaptor;
+import com.bankingapp.notificationservice.dto.SendNotificationRequest;
+import com.bankingapp.notificationservice.entity.NotificationType;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -35,6 +42,25 @@ class NotificationConsumerAndSecurityTest {
     @Test
     void handle_nullEvent_isSafelyIgnored() {
         consumer.handle(null);
+        verifyNoInteractions(notificationService);
+    }
+
+    @Test
+    void handle_validEvent_forwardsReferenceIdForDeduplication() {
+        TransactionCompletedEvent event = new TransactionCompletedEvent("tx-123", "TRANSFER", new BigDecimal("250.00"), 1L, 2L);
+        consumer.handle(event);
+
+        ArgumentCaptor<SendNotificationRequest> captor = ArgumentCaptor.forClass(SendNotificationRequest.class);
+        verify(notificationService, times(2)).send(captor.capture());
+        assertThat(captor.getAllValues()).allSatisfy(req -> assertThat(req.getReferenceId()).isEqualTo("tx-123"));
+        assertThat(captor.getAllValues().get(0).getType()).isEqualTo(NotificationType.MONEY_TRANSFERRED);
+        assertThat(captor.getAllValues().get(1).getType()).isEqualTo(NotificationType.MONEY_RECEIVED);
+    }
+
+    @Test
+    void handle_missingReferenceId_isSafelyIgnored() {
+        TransactionCompletedEvent event = new TransactionCompletedEvent(" ", "TRANSFER", new BigDecimal("250.00"), 1L, 2L);
+        consumer.handle(event);
         verifyNoInteractions(notificationService);
     }
 

@@ -48,15 +48,16 @@ public class TransactionService {
     @Transactional
     public TransactionResponse deposit(Long userId, DepositRequest request, String idempotencyKey) {
         String referenceId = referenceId(idempotencyKey);
+        AccountInfo account = getOwnedAccountOrThrow(request.getAccountId(), userId);
         TransactionResponse replay = replay(referenceId, request.getAccountId(), TransactionType.DEPOSIT, request.getAmount());
         if (replay != null) {
             return replay;
         }
+        requireActive(account);
 
-        AccountInfo account = getActiveOwnedAccountOrThrow(request.getAccountId(), userId);
         BigDecimal newBalance = creditAccount(account.id(), request.getAmount(), referenceId);
 
-        Transaction txn = saveTransaction(account.id(), TransactionType.DEPOSIT,
+        Transaction txn = saveTransaction(account.id(), null, TransactionType.DEPOSIT,
                 request.getAmount(), newBalance, false, referenceId);
 
         return toResponse(txn);
@@ -65,12 +66,12 @@ public class TransactionService {
     @Transactional
     public TransactionResponse withdraw(Long userId, WithdrawRequest request, String idempotencyKey) {
         String referenceId = referenceId(idempotencyKey);
+        AccountInfo account = getOwnedAccountOrThrow(request.getAccountId(), userId);
         TransactionResponse replay = replay(referenceId, request.getAccountId(), TransactionType.WITHDRAW, request.getAmount());
         if (replay != null) {
             return replay;
         }
-
-        AccountInfo account = getActiveOwnedAccountOrThrow(request.getAccountId(), userId);
+        requireActive(account);
 
         if (account.balance().compareTo(request.getAmount()) < 0) {
             throw new InsufficientBalanceException("Insufficient balance in account: " + account.id());
@@ -78,7 +79,7 @@ public class TransactionService {
 
         BigDecimal newBalance = debitAccount(account.id(), request.getAmount(), referenceId);
 
-        Transaction txn = saveTransaction(account.id(), TransactionType.WITHDRAW,
+        Transaction txn = saveTransaction(account.id(), null, TransactionType.WITHDRAW,
                 request.getAmount(), newBalance, true, referenceId);
 
         return toResponse(txn);
@@ -92,12 +93,13 @@ public class TransactionService {
         }
 
         String referenceId = referenceId(idempotencyKey);
-        TransactionResponse replay = replay(referenceId, request.getFromAccountId(), TransactionType.TRANSFER, request.getAmount());
+        AccountInfo sender = getOwnedAccountOrThrow(request.getFromAccountId(), userId);
+        TransactionResponse replay = replay(referenceId, request.getFromAccountId(),
+                request.getToAccountId(), TransactionType.TRANSFER, request.getAmount());
         if (replay != null) {
             return replay;
         }
-
-        AccountInfo sender = getActiveOwnedAccountOrThrow(request.getFromAccountId(), userId);
+        requireActive(sender);
         AccountInfo receiver = getActiveAccountOrThrow(request.getToAccountId());
 
         if (sender.balance().compareTo(request.getAmount()) < 0) {
@@ -120,14 +122,15 @@ public class TransactionService {
             }
             receiverNewBalance = posted;
         } catch (RuntimeException failed) {
+            log.error("Transfer credit failed for ref {} sender {} receiver {}", referenceId, sender.id(), receiver.id(), failed);
             refund(sender.id(), request.getAmount(), refundKey, debitKey, referenceId);
             throw new InvalidTransactionException("Transfer failed. The amount was returned to your account.");
         }
 
-        Transaction debitTxn = saveTransaction(sender.id(), TransactionType.TRANSFER, request.getAmount(),
+        Transaction debitTxn = saveTransaction(sender.id(), receiver.id(), TransactionType.TRANSFER, request.getAmount(),
                 senderNewBalance, true, referenceId);
 
-        saveTransaction(receiver.id(), TransactionType.TRANSFER, request.getAmount(),
+        saveTransaction(receiver.id(), sender.id(), TransactionType.TRANSFER, request.getAmount(),
                 receiverNewBalance, false, creditKey);
 
         applicationEventPublisher.publishEvent(new TransactionCompletedEvent(
@@ -149,6 +152,11 @@ public class TransactionService {
 
     private TransactionResponse replay(String referenceId, Long accountId,
                                        TransactionType expectedType, BigDecimal expectedAmount) {
+        return replay(referenceId, accountId, null, expectedType, expectedAmount);
+    }
+
+    private TransactionResponse replay(String referenceId, Long accountId, Long counterpartyAccountId,
+                                       TransactionType expectedType, BigDecimal expectedAmount) {
         return transactionRepository.findByReferenceId(referenceId)
                 .map(existing -> {
                     if (!existing.getAccountId().equals(accountId)) {
@@ -156,6 +164,10 @@ public class TransactionService {
                     }
                     if (existing.getType() != expectedType) {
                         throw new InvalidTransactionException("Idempotency-Key was already used for a different transaction type");
+                    }
+                    if (counterpartyAccountId != null && existing.getCounterpartyAccountId() != null
+                            && !existing.getCounterpartyAccountId().equals(counterpartyAccountId)) {
+                        throw new InvalidTransactionException("Idempotency-Key was already used for a different recipient account");
                     }
                     if (expectedAmount != null && existing.getAmount().compareTo(expectedAmount) != 0) {
                         throw new InvalidTransactionException("Idempotency-Key was already used with a different amount");
@@ -267,7 +279,11 @@ public class TransactionService {
                     message == null ? "Account service rejected the request" : message);
         }
         if (ex.status() == 409) {
-            return new InvalidTransactionException("Account was updated by another request. Please retry.");
+            if (message != null && message.toLowerCase().contains("idempotency")) {
+                return new InvalidTransactionException(message);
+            }
+            return new InvalidTransactionException(
+                    message != null ? message : "Account was updated by another request. Please retry.");
         }
         log.error("Account service call failed with status {} for account {}", ex.status(), accountId, ex);
         return new AccountServiceException("Account service is unavailable");
@@ -314,26 +330,23 @@ public class TransactionService {
         return account;
     }
 
+    private void requireActive(AccountInfo account) {
+        if (!"ACTIVE".equals(account.status())) {
+            throw new AccountNotActiveException("Account is not active: " + account.id());
+        }
+    }
+
     private AccountInfo getActiveAccountOrThrow(Long accountId) {
         AccountInfo account = getAccountOrThrow(accountId);
-        if (!"ACTIVE".equals(account.status())) {
-            throw new AccountNotActiveException("Account is not active: " + accountId);
-        }
+        requireActive(account);
         return account;
     }
 
-    private AccountInfo getActiveOwnedAccountOrThrow(Long accountId, Long userId) {
-        AccountInfo account = getOwnedAccountOrThrow(accountId, userId);
-        if (!"ACTIVE".equals(account.status())) {
-            throw new AccountNotActiveException("Account is not active: " + accountId);
-        }
-        return account;
-    }
-
-    private Transaction saveTransaction(Long accountId, TransactionType type, BigDecimal amount,
+    private Transaction saveTransaction(Long accountId, Long counterpartyAccountId, TransactionType type, BigDecimal amount,
                                          BigDecimal balanceAfter, boolean debit, String referenceId) {
         Transaction txn = Transaction.builder()
                 .accountId(accountId)
+                .counterpartyAccountId(counterpartyAccountId)
                 .type(type)
                 .amount(amount)
                 .balanceAfter(balanceAfter)
@@ -348,7 +361,9 @@ public class TransactionService {
         return TransactionResponse.builder()
                 .id(txn.getId())
                 .accountId(txn.getAccountId())
+                .counterpartyAccountId(txn.getCounterpartyAccountId())
                 .type(txn.getType())
+                .debit(txn.isDebit())
                 .amount(txn.getAmount())
                 .balanceAfter(txn.getBalanceAfter())
                 .referenceId(txn.getReferenceId())

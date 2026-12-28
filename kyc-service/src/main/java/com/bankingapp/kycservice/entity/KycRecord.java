@@ -6,7 +6,13 @@ import lombok.*;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "kyc_records")
+@Table(
+        name = "kyc_records",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uk_kyc_document",
+                columnNames = {"documentType", "documentNumber"}
+        )
+)
 @Getter
 @Setter
 @NoArgsConstructor

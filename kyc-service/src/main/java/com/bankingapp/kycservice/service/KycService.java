@@ -19,17 +19,21 @@ public class KycService {
 
     private final KycRepository kycRepository;
 
+    @Transactional
     public KycResponse submitKyc(Long userId, SubmitKycRequest request) {
 
-        KycRecord record = kycRepository.findByUserId(userId).orElse(null);
+        String docType = request.getDocumentType().trim().toUpperCase(java.util.Locale.ROOT);
+        String docNumber = request.getDocumentNumber().trim().toUpperCase(java.util.Locale.ROOT);
+
+        KycRecord record = kycRepository.findByUserIdForUpdate(userId).orElse(null);
 
         if (record != null) {
             if (record.getStatus() == KycStatus.VERIFIED) {
                 throw new InvalidKycStateException("KYC is already verified and cannot be resubmitted");
             }
             // Resubmitting after a rejection, or updating a pending submission
-            record.setDocumentType(request.getDocumentType());
-            record.setDocumentNumber(request.getDocumentNumber());
+            record.setDocumentType(docType);
+            record.setDocumentNumber(docNumber);
             record.setStatus(KycStatus.PENDING);
             record.setRemarks(null);
             record.setSubmittedOn(LocalDateTime.now());
@@ -37,8 +41,8 @@ public class KycService {
         } else {
             record = KycRecord.builder()
                     .userId(userId)
-                    .documentType(request.getDocumentType())
-                    .documentNumber(request.getDocumentNumber())
+                    .documentType(docType)
+                    .documentNumber(docNumber)
                     .status(KycStatus.PENDING)
                     .build();
         }
@@ -65,7 +69,7 @@ public class KycService {
     }
 
     @Transactional
-    public KycResponse reviewKyc(Long kycId, ReviewKycRequest request) {
+    public KycResponse reviewKyc(Long kycId, ReviewKycRequest request, Long reviewerUserId) {
 
         if (request.getStatus() == KycStatus.PENDING) {
             throw new InvalidKycStateException("Review must set status to VERIFIED or REJECTED");
@@ -74,12 +78,16 @@ public class KycService {
         KycRecord record = kycRepository.findByIdForUpdate(kycId)
                 .orElseThrow(() -> new KycNotFoundException("KYC record not found"));
 
+        if (reviewerUserId != null && reviewerUserId.equals(record.getUserId())) {
+            throw new InvalidKycStateException("You cannot review your own KYC record");
+        }
+
         if (record.getStatus() != KycStatus.PENDING) {
             throw new InvalidKycStateException("Only a PENDING KYC record can be reviewed");
         }
 
         record.setStatus(request.getStatus());
-        record.setRemarks(request.getRemarks());
+        record.setRemarks(request.getRemarks() == null ? null : request.getRemarks().trim());
         record.setReviewedOn(LocalDateTime.now());
 
         return toResponse(kycRepository.save(record));

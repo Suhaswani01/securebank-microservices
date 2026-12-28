@@ -7,7 +7,13 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 
 @Entity
-@Table(name = "emis")
+@Table(
+        name = "emis",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uk_emi_loan_installment",
+                columnNames = {"loanId", "installmentNumber"}
+        )
+)
 @Getter
 @Setter
 @NoArgsConstructor

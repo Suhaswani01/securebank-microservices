@@ -11,7 +11,9 @@ import java.time.LocalDateTime;
 public class TransactionResponse {
     private Long id;
     private Long accountId;
+    private Long counterpartyAccountId;
     private TransactionType type;
+    private boolean debit;
     private BigDecimal amount;
     private BigDecimal balanceAfter;
     private String referenceId;

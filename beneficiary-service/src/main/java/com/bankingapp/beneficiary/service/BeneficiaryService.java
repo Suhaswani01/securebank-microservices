@@ -23,16 +23,19 @@ public class BeneficiaryService {
 
     public BeneficiaryResponse addBeneficiary(Long userId, AddBeneficiaryRequest request) {
 
-        if (beneficiaryRepository.existsByUserIdAndBeneficiaryAccountNumber(
-                userId, request.getBeneficiaryAccountNumber())) {
+        String normalizedAccountNumber = request.getBeneficiaryAccountNumber().trim().toUpperCase(java.util.Locale.ROOT);
+        String normalizedName = request.getBeneficiaryName().trim();
+        String normalizedBank = request.getBankName().trim();
+
+        if (beneficiaryRepository.existsByUserIdAndBeneficiaryAccountNumber(userId, normalizedAccountNumber)) {
             throw new DuplicateBeneficiaryException("This beneficiary is already added");
         }
 
         Beneficiary beneficiary = Beneficiary.builder()
                 .userId(userId)
-                .beneficiaryAccountNumber(request.getBeneficiaryAccountNumber())
-                .beneficiaryName(request.getBeneficiaryName())
-                .bankName(request.getBankName())
+                .beneficiaryAccountNumber(normalizedAccountNumber)
+                .beneficiaryName(normalizedName)
+                .bankName(normalizedBank)
                 .build();
 
         return toResponse(beneficiaryRepository.save(beneficiary));

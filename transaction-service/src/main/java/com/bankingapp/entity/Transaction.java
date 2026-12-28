@@ -22,6 +22,8 @@ public class Transaction {
     @Column(nullable = false)
     private Long accountId;
 
+    private Long counterpartyAccountId;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private TransactionType type;      

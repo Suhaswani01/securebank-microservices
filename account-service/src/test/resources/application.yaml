@@ -1,0 +1,19 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:account-test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+eureka:
+  client:
+    enabled: false
+
+jwt:
+  secret: test-only-jwt-secret-that-is-long-enough-for-hs384-signatures
+
+internal:
+  api-key: test-only-internal-key

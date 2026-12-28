@@ -79,9 +79,13 @@ public class LoanService {
     }
 
     @Transactional
-    public LoanResponse approveLoan(Long loanId) {
+    public LoanResponse approveLoan(Long loanId, Long reviewerUserId) {
         Loan loan = loanRepository.findByIdForUpdate(loanId)
                 .orElseThrow(() -> new LoanNotFoundException("Loan not found"));
+
+        if (reviewerUserId != null && reviewerUserId.equals(loan.getUserId())) {
+            throw new InvalidLoanStateException("You cannot approve your own loan application");
+        }
 
         if (loan.getStatus() != LoanStatus.PENDING) {
             throw new InvalidLoanStateException("Only a PENDING loan can be approved");
@@ -101,9 +105,13 @@ public class LoanService {
     }
 
     @Transactional
-    public LoanResponse rejectLoan(Long loanId) {
+    public LoanResponse rejectLoan(Long loanId, Long reviewerUserId) {
         Loan loan = loanRepository.findByIdForUpdate(loanId)
                 .orElseThrow(() -> new LoanNotFoundException("Loan not found"));
+
+        if (reviewerUserId != null && reviewerUserId.equals(loan.getUserId())) {
+            throw new InvalidLoanStateException("You cannot reject your own loan application");
+        }
 
         if (loan.getStatus() != LoanStatus.PENDING) {
             throw new InvalidLoanStateException("Only a PENDING loan can be rejected");
@@ -140,9 +148,12 @@ public class LoanService {
                 .findFirst()
                 .orElseThrow(() -> new InvalidLoanStateException("No pending EMI for this loan"));
 
-        AccountInfo account = ownedActiveAccount(accountId, userId, nextDue.getAmount());
         String debitKey = "emi-" + nextDue.getId();
-        debitForEmi(account.id(), nextDue.getAmount(), debitKey);
+        BigDecimal alreadyPosted = findPosted(debitKey);
+        if (alreadyPosted == null) {
+            AccountInfo account = ownedActiveAccount(accountId, userId, nextDue.getAmount());
+            debitForEmi(account.id(), nextDue.getAmount(), debitKey);
+        }
 
         nextDue.setStatus(EmiStatus.PAID);
         nextDue.setPaidOn(LocalDate.now());
@@ -160,16 +171,27 @@ public class LoanService {
     }
 
     private void generateEmiSchedule(Loan loan, java.math.BigDecimal emiAmount) {
-        for (int i = 1; i <= loan.getTenureMonths(); i++) {
-            Emi emi = Emi.builder()
+        LocalDate startDate = LocalDate.now();
+        int months = loan.getTenureMonths();
+        boolean zeroInterest = loan.getInterestRate() != null
+                && loan.getInterestRate().compareTo(BigDecimal.ZERO) == 0;
+        List<Emi> installments = new java.util.ArrayList<>(months);
+        BigDecimal runningTotal = BigDecimal.ZERO;
+        for (int i = 1; i <= months; i++) {
+            BigDecimal installmentAmount = emiAmount;
+            if (zeroInterest && i == months) {
+                installmentAmount = loan.getPrincipalAmount().subtract(runningTotal);
+            }
+            runningTotal = runningTotal.add(installmentAmount);
+            installments.add(Emi.builder()
                     .loanId(loan.getId())
                     .installmentNumber(i)
-                    .dueDate(LocalDate.now().plusMonths(i))
-                    .amount(emiAmount)
+                    .dueDate(startDate.plusMonths(i))
+                    .amount(installmentAmount)
                     .status(EmiStatus.PENDING)
-                    .build();
-            emiRepository.save(emi);
+                    .build());
         }
+        emiRepository.saveAll(installments);
     }
 
     private void requireVerifiedKyc(Long userId) {
@@ -213,11 +235,17 @@ public class LoanService {
             ResponseEntity<BigDecimal> response = accountClient.debit(accountId,
                     BalanceUpdateRequest.builder().amount(amount).idempotencyKey(debitKey).build());
             if (response == null || response.getBody() == null) {
-                throw new RemoteServiceException("Account service returned an empty balance");
+                BigDecimal posted = findPosted(debitKey);
+                if (posted == null) {
+                    throw new RemoteServiceException("Account service returned an empty balance");
+                }
             }
         } catch (FeignException ex) {
             if (ex.status() == 400) {
                 throw new InvalidLoanStateException("EMI payment was rejected. Check the account balance and status.");
+            }
+            if (ex.status() == 409) {
+                throw new InvalidLoanStateException("EMI payment conflicted with an existing ledger request.");
             }
             if (ex instanceof FeignException.NotFound) {
                 throw new InvalidLoanStateException("Account not found");
